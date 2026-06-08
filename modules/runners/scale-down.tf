@@ -23,6 +23,7 @@ resource "aws_lambda_function" "scale_down" {
   environment {
     variables = {
       ENVIRONMENT                              = var.prefix
+      EC2_CLIENT_MAX_ATTEMPTS                  = var.ec2_client_max_attempts
       ENABLE_METRIC_GITHUB_APP_RATE_LIMIT      = var.metrics.enable && var.metrics.metric.enable_github_app_rate_limit
       GHES_URL                                 = var.ghes_url
       USER_AGENT                               = var.user_agent

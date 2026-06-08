@@ -223,6 +223,12 @@ variable "runner_boot_time_in_minutes" {
   default     = 5
 }
 
+variable "ec2_client_max_attempts" {
+  description = "Maximum number of attempts (including the initial call) the EC2 SDK client makes per API call before giving up. The client uses adaptive retry mode with client-side rate limiting, which helps avoid `RequestLimitExceeded`/throttling errors when describing large numbers of instances. Used by the scale-up, scale-down and pool lambdas."
+  type        = number
+  default     = 10
+}
+
 variable "runner_disable_default_labels" {
   description = "Disable default labels for the runners (os, architecture and `self-hosted`). If enabled, the runner will only have the extra labels provided in `runner_extra_labels`."
   type        = bool

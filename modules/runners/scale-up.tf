@@ -27,6 +27,7 @@ resource "aws_lambda_function" "scale_up" {
     variables = {
       AMI_ID_SSM_PARAMETER_NAME                = local.ami_id_ssm_parameter_name
       DISABLE_RUNNER_AUTOUPDATE                = var.disable_runner_autoupdate
+      EC2_CLIENT_MAX_ATTEMPTS                  = var.ec2_client_max_attempts
       ENABLE_EPHEMERAL_RUNNERS                 = var.enable_ephemeral_runners
       ENABLE_JIT_CONFIG                        = var.enable_jit_config
       ENABLE_JOB_QUEUED_CHECK                  = local.enable_job_queued_check

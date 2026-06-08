@@ -50,6 +50,7 @@ variable "config" {
     instance_types                = list(string)
     instance_target_capacity_type = string
     instance_allocation_strategy  = string
+    ec2_client_max_attempts       = number
     instance_max_spot_price       = string
     prefix                        = string
     pool = list(object({

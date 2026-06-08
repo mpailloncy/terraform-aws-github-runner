@@ -19,6 +19,7 @@ resource "aws_lambda_function" "pool" {
     variables = {
       AMI_ID_SSM_PARAMETER_NAME                = var.config.ami_id_ssm_parameter_name
       DISABLE_RUNNER_AUTOUPDATE                = var.config.runner.disable_runner_autoupdate
+      EC2_CLIENT_MAX_ATTEMPTS                  = var.config.ec2_client_max_attempts
       ENABLE_EPHEMERAL_RUNNERS                 = var.config.runner.ephemeral
       ENABLE_JIT_CONFIG                        = var.config.runner.enable_jit_config
       ENVIRONMENT                              = var.config.prefix

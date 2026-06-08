@@ -26,6 +26,26 @@ interface Ec2Filter {
   Values: string[];
 }
 
+// Shared, lazily-initialized EC2 client. Reused across invocations of a warm
+// Lambda so we don't construct a new client (and a new adaptive rate limiter)
+// on every call. `adaptive` retry mode adds a client-side token-bucket rate
+// limiter that backs off on throttling (RequestLimitExceeded / ThrottlingException),
+// which is what we need when describing thousands of instances.
+let ec2ClientInstance: EC2Client | undefined;
+
+function getEc2Client(): EC2Client {
+  if (!ec2ClientInstance) {
+    ec2ClientInstance = getTracedAWSV3Client(
+      new EC2Client({
+        region: process.env.AWS_REGION,
+        retryMode: 'adaptive',
+        maxAttempts: parseInt(process.env.EC2_CLIENT_MAX_ATTEMPTS ?? '10', 10),
+      }),
+    );
+  }
+  return ec2ClientInstance;
+}
+
 export async function listEC2Runners(
   filters: Runners.ListRunnerFilters | undefined = undefined,
 ): Promise<Runners.RunnerList[]> {
@@ -63,7 +83,7 @@ function constructFilters(filters?: Runners.ListRunnerFilters): Ec2Filter[][] {
 }
 
 async function getRunners(ec2Filters: Ec2Filter[]): Promise<Runners.RunnerList[]> {
-  const ec2 = getTracedAWSV3Client(new EC2Client({ region: process.env.AWS_REGION }));
+  const ec2 = getEc2Client();
   const runners: Runners.RunnerList[] = [];
   let nextToken;
   let hasNext = true;
@@ -104,20 +124,20 @@ function getRunnerInfo(runningInstances: DescribeInstancesResult) {
 
 export async function terminateRunner(instanceId: string): Promise<void> {
   logger.debug(`Runner '${instanceId}' will be terminated.`);
-  const ec2 = getTracedAWSV3Client(new EC2Client({ region: process.env.AWS_REGION }));
+  const ec2 = getEc2Client();
   await ec2.send(new TerminateInstancesCommand({ InstanceIds: [instanceId] }));
   logger.debug(`Runner ${instanceId} has been terminated.`);
 }
 
 export async function tag(instanceId: string, tags: Tag[]): Promise<void> {
   logger.debug(`Tagging '${instanceId}'`, { tags });
-  const ec2 = getTracedAWSV3Client(new EC2Client({ region: process.env.AWS_REGION }));
+  const ec2 = getEc2Client();
   await ec2.send(new CreateTagsCommand({ Resources: [instanceId], Tags: tags }));
 }
 
 export async function untag(instanceId: string, tags: Tag[]): Promise<void> {
   logger.debug(`Untagging '${instanceId}'`, { tags });
-  const ec2 = getTracedAWSV3Client(new EC2Client({ region: process.env.AWS_REGION }));
+  const ec2 = getEc2Client();
   await ec2.send(new DeleteTagsCommand({ Resources: [instanceId], Tags: tags }));
 }
 
@@ -149,7 +169,7 @@ export async function createRunner(runnerParameters: Runners.RunnerInputParamete
     },
   });
 
-  const ec2Client = getTracedAWSV3Client(new EC2Client({ region: process.env.AWS_REGION }));
+  const ec2Client = getEc2Client();
   const amiIdOverride = await getAmiIdOverride(runnerParameters);
 
   const fleet: CreateFleetResult = await createInstances(runnerParameters, amiIdOverride, ec2Client);
