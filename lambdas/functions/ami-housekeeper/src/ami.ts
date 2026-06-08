@@ -7,6 +7,7 @@ import {
   EC2Client,
   Filter,
   Image,
+  LaunchTemplate,
 } from '@aws-sdk/client-ec2';
 import { SSMClient, DescribeParametersCommand } from '@aws-sdk/client-ssm';
 import { createChildLogger } from '@aws-github-runner/aws-powertools-util';
@@ -105,20 +106,30 @@ async function getAmisNotInUse(options: AmiCleanupOptions): Promise<Image[]> {
   const amiIdsInSSM = await getAmisReferedInSSM(options);
   const amiIdsInTemplates = await getAmiInLatestTemplates(options);
 
-  // Fetch all account-owned AMIs that match the specified filters
+  // Fetch all account-owned AMIs that match the specified filters. DescribeImages
+  // is paginated, so loop over NextToken to make sure we consider every AMI.
+  // When maxItems is set it acts as an explicit cap: we stop paginating once we
+  // have collected that many images (matching the previous MaxResults behaviour).
   const ec2Client = getTracedAWSV3Client(new EC2Client({}));
   logger.debug('Getting all AMIs from ec2 with filters', { filters: options.amiFilters });
-  const amiEc2 = await ec2Client.send(
-    new DescribeImagesCommand({
-      Owners: ['self'], // Only consider AMIs owned by this account
-      MaxResults: options.maxItems ? options.maxItems : undefined,
-      Filters: options.amiFilters, // Apply additional filters (e.g., state=available)
-    }),
-  );
-  logger.debug('Found the following AMIs', { amiEc2 });
+  const images: Image[] = [];
+  let nextToken: string | undefined = undefined;
+  do {
+    const amiEc2 = await ec2Client.send(
+      new DescribeImagesCommand({
+        Owners: ['self'], // Only consider AMIs owned by this account
+        MaxResults: options.maxItems ? options.maxItems : undefined,
+        Filters: options.amiFilters, // Apply additional filters (e.g., state=available)
+        NextToken: nextToken,
+      }),
+    );
+    images.push(...(amiEc2.Images ?? []));
+    nextToken = amiEc2.NextToken;
+  } while (nextToken && (!options.maxItems || images.length < options.maxItems));
+  logger.debug('Found the following AMIs', { images });
 
   // sort oldest first
-  amiEc2.Images?.sort((a, b) => {
+  images.sort((a, b) => {
     if (a.CreationDate && b.CreationDate) {
       return new Date(a.CreationDate).getTime() - new Date(b.CreationDate).getTime();
     } else {
@@ -126,16 +137,15 @@ async function getAmisNotInUse(options: AmiCleanupOptions): Promise<Image[]> {
     }
   });
 
-  logger.info(`found #${amiEc2.Images?.length} images in ec2`);
+  logger.info(`found #${images.length} images in ec2`);
   logger.info(`found #${amiIdsInSSM.length} images referenced in SSM`);
   logger.info(`found #${amiIdsInTemplates.length} images in latest versions of launch templates`);
 
   // Filter out AMIs that are referenced in either SSM parameters or Launch
   // Templates.
-  const filteredAmiEc2 =
-    amiEc2.Images?.filter(
-      (image) => !amiIdsInSSM.includes(image.ImageId) && !amiIdsInTemplates.includes(image.ImageId),
-    ) ?? [];
+  const filteredAmiEc2 = images.filter(
+    (image) => !amiIdsInSSM.includes(image.ImageId) && !amiIdsInTemplates.includes(image.ImageId),
+  );
 
   logger.info(`found #${filteredAmiEc2.length} images in ec2 not in use.`);
 
@@ -233,16 +243,26 @@ async function getAmiInLatestTemplates(options: AmiCleanupOptions): Promise<(str
   logger.debug('Describing launch templates', {
     launchTemplateNames: options.launchTemplateNames,
   });
-  const launchTemplates = await ec2Client.send(
-    new DescribeLaunchTemplatesCommand({
-      LaunchTemplateNames: options.launchTemplateNames,
-    }),
-  );
+  // DescribeLaunchTemplates is paginated; loop over NextToken so we consider
+  // every template (otherwise AMIs referenced by templates beyond the first
+  // page would be treated as unused and could be deleted).
+  const launchTemplates: LaunchTemplate[] = [];
+  let nextToken: string | undefined = undefined;
+  do {
+    const resp = await ec2Client.send(
+      new DescribeLaunchTemplatesCommand({
+        LaunchTemplateNames: options.launchTemplateNames,
+        NextToken: nextToken,
+      }),
+    );
+    launchTemplates.push(...(resp.LaunchTemplates ?? []));
+    nextToken = resp.NextToken;
+  } while (nextToken);
   logger.debug('Found launch templates', { launchTemplates });
 
   // For each template, fetch the default version and resolve any SSM aliases.
   const amiIdsNested = await Promise.all(
-    (launchTemplates.LaunchTemplates ?? []).map(async (template) => {
+    launchTemplates.map(async (template) => {
       const versionsResp = await ec2Client.send(
         new DescribeLaunchTemplateVersionsCommand({
           LaunchTemplateId: template.LaunchTemplateId,
@@ -303,15 +323,25 @@ async function getAmisReferedInSSM(options: AmiCleanupOptions): Promise<(string 
 
     wildcardValuesPromise = (async () => {
       try {
-        // Discover parameters matching the wildcard patterns
+        // Discover parameters matching the wildcard patterns. DescribeParameters
+        // returns at most 50 parameters per page, so loop over NextToken to
+        // collect every matching parameter before resolving their values.
         logger.debug('Describing SSM parameter', { filters });
-        const ssmParameters = await ssmClient.send(new DescribeParametersCommand({ ParameterFilters: filters }));
+        const discoveredNames: string[] = [];
+        let nextToken: string | undefined = undefined;
+        do {
+          const ssmParameters = await ssmClient.send(
+            new DescribeParametersCommand({ ParameterFilters: filters, NextToken: nextToken }),
+          );
+          for (const param of ssmParameters.Parameters ?? []) {
+            if (param.Name !== undefined) {
+              discoveredNames.push(param.Name);
+            }
+          }
+          nextToken = ssmParameters.NextToken;
+        } while (nextToken);
 
         // Batch fetch the actual values of discovered parameters
-        const discoveredNames = (ssmParameters.Parameters ?? [])
-          .map((param) => param.Name)
-          .filter((name): name is string => name !== undefined);
-
         return resolveSsmParameterValues(discoveredNames);
       } catch (e) {
         logger.warn('Failed to describe SSM parameters using wildcard patterns', { error: e });
